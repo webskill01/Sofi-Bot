@@ -3,6 +3,85 @@ const { Client, Options } = require('discord.js-selfbot-v13');
 
 const config = require('../config');
 const logger = require('./logger');
+
+// ponytail: Chrome identity — auto-fetched at startup, hardcoded fallback.
+// Discord invalidates tokens when REST/gateway headers don't match the token source.
+// Upgrade path: make source configurable in config/ if multiple browsers needed.
+const FALLBACK_CHROME_VERSION = '160.0.0.0';
+const FALLBACK_BUILD_NUMBER = 698700;
+
+function chromeUA(v) {
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${v} Safari/537.36`;
+}
+
+function buildChromeProps(chromeVersion, buildNumber) {
+  const ua = chromeUA(chromeVersion);
+  return {
+    props: {
+      os: 'Windows',
+      browser: 'Chrome',
+      device: '',
+      system_locale: 'en-US',
+      browser_user_agent: ua,
+      browser_version: chromeVersion,
+      os_version: '10',
+      referrer: '',
+      referring_domain: '',
+      referrer_current: '',
+      referring_domain_current: '',
+      release_channel: 'stable',
+      client_build_number: buildNumber,
+      client_event_source: null,
+      design_id: 0,
+    },
+    ua,
+  };
+}
+
+async function fetchChromeIdentity() {
+  const https = require('https');
+  const get = (url) => new Promise((resolve) => {
+    https.get(url, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => { try { resolve(JSON.parse(d)); } catch { resolve(null); } });
+    }).on('error', () => resolve(null));
+  });
+
+  // Try dolfies' API first (gives both in one call)
+  const post = (url) => new Promise((resolve) => {
+    const req = https.request(url, { method: 'POST', timeout: 5000 }, (res) => {
+      let d = '';
+      res.on('data', (c) => { d += c; });
+      res.on('end', () => { try { resolve(JSON.parse(d)); } catch { resolve(null); } });
+    });
+    req.on('error', () => resolve(null));
+    req.on('timeout', () => { req.destroy(); resolve(null); });
+    req.end();
+  });
+
+  let chromeVersion = FALLBACK_CHROME_VERSION;
+  let buildNumber = FALLBACK_BUILD_NUMBER;
+
+  const info = await post('https://cordapi.dolfi.es/api/v2/properties/web');
+  if (info?.properties) {
+    chromeVersion = info.properties.browser_version || chromeVersion;
+    buildNumber = info.properties.client_build_number || buildNumber;
+    logger.info(`Chrome identity: v${chromeVersion}, build ${buildNumber} (live)`);
+  } else {
+    // Fallback: fetch Chrome version separately
+    const cv = await get('https://versionhistory.googleapis.com/v1/chrome/platforms/win/channels/stable/versions');
+    if (cv?.versions?.[0]?.version) {
+      chromeVersion = cv.versions[0].version.split('.')[0] + '.0.0.0';
+    }
+    logger.info(`Chrome identity: v${chromeVersion}, build ${buildNumber} (fallback)`);
+  }
+
+  return buildChromeProps(chromeVersion, buildNumber);
+}
+
+// Start with fallback, updated before login
+const { props: CHROME_PROPERTIES, ua: CHROME_UA } = buildChromeProps(FALLBACK_CHROME_VERSION, FALLBACK_BUILD_NUMBER);
 const { loadState, saveState } = require('./stateStore');
 const {
   isSofiDropMessage, parseDropMessage, parseEventItems, parseCooldownMessage,
@@ -55,6 +134,8 @@ function stopForInvalidToken(err) {
 // -- Bot state ----------------------------------------------------------------
 const client = new Client({
   checkUpdate: false,
+  ws: { properties: CHROME_PROPERTIES },
+  http: { headers: { 'User-Agent': CHROME_UA } },
   makeCache: Options.cacheWithLimits({
     ...Options.defaultMakeCacheSettings,
     MessageManager: 50,      // keep only last 50 messages per channel
@@ -916,9 +997,19 @@ process.on('unhandledRejection', (err) => {
 
 // -- Start --------------------------------------------------------------------
 
-logger.info('Starting Sofi Auto-Claim Bot...');
-client.login(config.TOKEN).catch((err) => {
-  if (isAuthError(err)) return stopForInvalidToken(err);
-  logger.error(`Login failed: ${err.message}`);
-  process.exit(1);
-});
+(async () => {
+  logger.info('Starting Sofi Auto-Claim Bot...');
+  try {
+    const { props, ua } = await fetchChromeIdentity();
+    // ponytail: patch client options in place before login
+    Object.assign(client.options.ws.properties, props);
+    client.options.http.headers['User-Agent'] = ua;
+  } catch (e) {
+    logger.warn(`Chrome identity fetch failed, using fallback: ${e.message}`);
+  }
+  client.login(config.TOKEN).catch((err) => {
+    if (isAuthError(err)) return stopForInvalidToken(err);
+    logger.error(`Login failed: ${err.message}`);
+    process.exit(1);
+  });
+})();
