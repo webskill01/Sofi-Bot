@@ -66,18 +66,16 @@ async function act(btn, fn, okMsg) {
 }
 
 // ── sheet (bottom sheet on phones, dialog on desktop) ───────────────────────
-function openSheet(title, sub, body, foot, color) {
-  sheet.style.setProperty('--c', color || '');
+function openSheet(title, sub, body, foot) {
   sheet.replaceChildren(
-    h('div', { class: 'grabber' }),
     h('div', { class: 'sheet-head' },
-      color ? h('span', { class: 'dot' }) : null,
       h('div', { class: 'title' }, title, sub ? h('div', { class: 'sub' }, sub) : null),
       h('button', { class: 'ghost icon', 'aria-label': 'Close', onclick: () => sheet.close() }, icon('x'))),
     h('div', { class: 'sheet-body' }, body),
     foot ? h('div', { class: 'sheet-foot' }, foot) : null);
   sheet.showModal();
 }
+sheet.addEventListener('close', () => sheet.replaceChildren()); // a pasted token must not linger in the page
 sheet.addEventListener('click', (e) => { if (e.target === sheet) sheet.close(); }); // backdrop tap
 
 // ── login ────────────────────────────────────────────────────────────────────
@@ -87,14 +85,12 @@ function showLogin() {
   const pin = h('input', { type: 'password', inputmode: 'numeric', placeholder: 'Enter PIN', autocomplete: 'current-password', 'aria-label': 'PIN' });
   const go = h('button', { class: 'primary', type: 'submit' }, 'Log in');
   app.replaceChildren(h('div', { class: 'login' }, h('div', { class: 'login-box' },
-    h('div', { class: 'logo' }, 'S'),
     h('h1', {}, 'Sofi Panel'),
     h('div', { class: 'sub' }, 'Bots on botuser + root VPS'),
     h('form', { class: 'card', onsubmit: (e) => {
       e.preventDefault();
       act(go, async () => { await api('/api/login', { pin: pin.value }); startRefresh(); });
-    } }, h('label', { class: 'field' }, h('span', { class: 'label' }, 'PIN'), pin), go),
-    h('div', { class: 'foot' }, 'Private panel · internal use only'))));
+    } }, h('label', { class: 'field' }, h('span', { class: 'label' }, 'PIN'), pin), go))));
   pin.focus();
 }
 
@@ -105,31 +101,24 @@ function fmtUptime(ms) {
   return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h`;
 }
 
-function statusPill(a) {
-  const [cls, text] = a.deadToken ? ['bad', 'Token dead']
-    : a.status === 'online' ? ['ok', 'Running']
-      : a.status === 'stopped' ? ['warn', 'Stopped'] : ['bad', a.status[0].toUpperCase() + a.status.slice(1)];
-  return h('span', { class: `status ${cls}` }, h('i'), text);
-}
+const fmtTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
-// One colour per bot, handed out in order so no two bots share one.
-const COLORS = ['#a78bfa', '#22d3ee', '#f472b6', '#34d399', '#fbbf24', '#60a5fa', '#fb923c', '#a3e635', '#e879f9'];
-
-// Only speak up when something needs attention, and say it in plain words.
-function alertFor(a) {
-  if (a.deadToken) return h('div', { class: 'alert bad' }, h('b', {}, 'Token no longer works'),
-    h('span', {}, 'Discord rejected it. Tap Token below and paste a fresh one.'));
-  if (a.status !== 'online') return h('div', { class: 'alert warn' }, h('b', {}, a.status === 'stopped' ? 'Bot is stopped' : `Bot ${a.status}`),
-    h('span', {}, a.lastError || 'Press Start to run it again.'));
-  if (a.lastError) return h('div', { class: 'alert warn' }, h('b', {}, 'Error since the last claim'), h('span', {}, a.lastError));
-  return null;
+// The only colour on the page: ok = working, warn = paused, bad = needs you.
+function statusOf(a) {
+  const err = a.lastError?.replace(/^\S+ \S+ \[\w+\] (?:\[[^\]]+\] )?/, ''); // drop the box-local timestamp
+  if (a.deadToken) return { cls: 'bad', text: 'Token expired', note: 'Discord rejected this token. Paste a new one to start the bot again.' };
+  if (a.status === 'launching') return { cls: 'warn', text: 'Starting' };
+  if (a.status === 'stopped') return { cls: 'bad', text: 'Stopped', note: err };
+  if (a.status !== 'online') return { cls: 'bad', text: a.status === 'waiting restart' ? 'Crashing' : 'Not running', note: err || `pm2 says: ${a.status}` };
+  if (a.paused) return { cls: 'warn', text: 'Paused', note: `${a.paused.reason}${a.paused.until ? `, back around ${fmtTime(a.paused.until)}` : ''}.` };
+  return { cls: 'ok', text: 'Working', note: err ? `Error since the last claim: ${err}` : null };
 }
 
 const label = (key) => key.toLowerCase().replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()).replace(/\bms\b/, '(ms)').replace(/\bist\b/, 'IST').replace(/\bwl\b/g, 'WL');
 
 // ── settings form ────────────────────────────────────────────────────────────
 // values: current override object. inherited: what a blank field falls back to.
-function settingsSheet(title, sub, values, inherited, onSave, color) {
+function settingsSheet(title, sub, values, inherited, onSave) {
   const inputs = {};
   const field = ([key, type]) => {
     const has = key in values;
@@ -157,20 +146,23 @@ function settingsSheet(title, sub, values, inherited, onSave, color) {
     h('div', { class: 'group' }, 'Numbers'),
     h('div', { class: 'fields two' }, entries.filter(e => e[1] !== 'boolean').map(field)),
     h('p', { class: 'note' }, 'Leave a field blank to inherit.'),
-  ], [h('button', { onclick: () => sheet.close() }, 'Cancel'), save], color);
+  ], [h('button', { onclick: () => sheet.close() }, 'Cancel'), save]);
 }
+
+/** Plain text on purpose: you need to see that the whole token was pasted. */
+const tokenInput = () => h('input', { type: 'text', placeholder: 'Paste token', autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' });
 
 // ── account card ─────────────────────────────────────────────────────────────
 function tokenSheet(box, a) {
-  const input = h('input', { type: 'password', placeholder: 'Paste new token', autocomplete: 'off', 'aria-label': 'Token' });
+  const input = tokenInput();
   const save = h('button', { class: 'primary', onclick: () => act(save, async () => {
     await api('/api/token', { box, name: a.name, token: input.value });
     sheet.close();
   }, `${a.name}: token saved, restarting`) }, 'Save + restart');
   openSheet('Change token', `${a.user || a.name} · ${box}`, [
     h('label', { class: 'field' }, h('span', { class: 'label' }, 'New token'), input),
-    h('p', { class: 'note' }, 'Must be the same Discord account. Copy it, then close the tab — logging out kills the token.'),
-  ], [h('button', { onclick: () => sheet.close() }, 'Cancel'), save], a.color);
+    h('p', { class: 'note' }, 'Must be the same Discord account. Copy it from Chrome, then close the window. Logging out kills the token.'),
+  ], [h('button', { onclick: () => sheet.close() }, 'Cancel'), save]);
   input.focus();
 }
 
@@ -219,7 +211,7 @@ function logsSheet(box, a) {
     } catch (e) { list.replaceChildren(h('div', { class: 'note' }, e.message)); }
   };
   openSheet('Logs', `${a.user || a.name} · last 50 lines`, [h('div', { class: 'filters' }, chips), list],
-    [h('button', { onclick: (e) => act(e.currentTarget, reload) }, icon('refresh'), 'Reload')], a.color);
+    [h('button', { onclick: (e) => act(e.currentTarget, reload) }, icon('refresh'), 'Reload')]);
   reload();
 }
 
@@ -232,30 +224,30 @@ function accountCard(box, a, globalValues) {
   const running = a.status === 'online';
   const overrides = Object.keys(a.overrides).length;
   const who = a.user || a.name;
+  const st = statusOf(a);
+  const token = (text, cls) => h('button', { class: cls, onclick: () => tokenSheet(box, a) }, icon('key'), text);
+  const card = a.lastClaim ? a.lastClaim.slice(20) : null;
 
-  const color = a.color;
-  const down = a.deadToken || !running;
-
-  return h('div', { class: `card acc${down ? ' down' : ''}`, style: `--c:${color}` },
+  return h('article', { class: `acc ${st.cls}`, 'aria-label': `${who}: ${st.text}` },
     h('div', { class: 'acc-head' },
-      h('div', { class: 'avatar' }, who.replace(/^[^a-z0-9]+/i, '')[0]?.toUpperCase() || '?'),
-      h('div', { class: 'who' }, h('div', { class: 'name' }, who),
-        h('div', { class: 'chips' }, h('span', { class: 'chip' }, a.instance), h('span', { class: 'chip' }, a.name), h('span', { class: 'chip', title: 'token' }, a.token.slice(0, 8)))),
-      statusPill(a)),
-    h('div', { class: 'stats' },
-      h('div', { class: 'stat' }, h('div', { class: 'label' }, 'Today'), h('div', { class: 'value big' }, String(a.claimsToday))),
-      h('div', { class: 'stat' }, h('div', { class: 'label' }, 'Last claim'), h('div', { class: 'value', title: a.lastClaim || '' }, a.lastClaim ? a.lastClaim.replace(/^\d{4}-\d\d-\d\d (\d\d:\d\d):\d\d/, '$1') : '—')),
-      h('div', { class: 'stat' }, h('div', { class: 'label' }, 'Uptime'), h('div', { class: 'value', title: `${a.restarts} restarts · ${Math.round(a.memory / 1048576)} MB` }, fmtUptime(a.uptimeMs)))),
-    alertFor(a),
+      h('h3', { title: who }, who),
+      h('span', { class: 'status' }, h('i'), st.text)),
+    h('div', { class: 'meta' }, `${a.name} · ${a.instance}${running ? ` · up ${fmtUptime(a.uptimeMs)}` : ''}`),
+    h('dl', { class: 'facts' },
+      h('div', {}, h('dt', {}, 'Claims today'), h('dd', {}, String(a.claimsToday))),
+      h('div', {}, h('dt', {}, a.lastClaimAt ? `Last claim, ${fmtTime(a.lastClaimAt)}` : 'Last claim'), h('dd', { title: card || undefined }, card || 'None yet'))),
+    st.note ? h('p', { class: 'why' }, st.note) : null,
     h('div', { class: 'actions' },
-      running ? btn('Restart', 'restart', '', 'restart') : btn('Start', 'start', 'primary', 'play'),
-      running ? btn('Stop', 'stop', 'danger', 'stop') : null),
+      a.deadToken ? token('Paste new token', 'primary')
+        : running ? [btn('Restart', 'restart', '', 'restart'), btn('Stop', 'stop', '', 'stop')]
+          : a.status === 'waiting restart' ? btn('Stop', 'stop', 'primary', 'stop') // a crash loop spams drops
+            : btn('Start', 'start', 'primary', 'play')),
     h('div', { class: 'tools' },
-      h('button', { class: 'ghost sm', onclick: () => tokenSheet(box, a) }, icon('key'), 'Token'),
-      h('button', { class: 'ghost sm', onclick: () => settingsSheet('Account settings', `${who} · overrides global`,
-        a.overrides, { ...data.defaults, ...globalValues }, (values) => api('/api/settings', { box, scope: a.instance, values }), color) },
+      a.deadToken ? btn('Start', 'start', 'ghost', 'play') : token('Token', 'ghost'),
+      h('button', { class: 'ghost', onclick: () => settingsSheet('Account settings', `${who} · overrides global`,
+        a.overrides, { ...data.defaults, ...globalValues }, (values) => api('/api/settings', { box, scope: a.instance, values })) },
       icon('sliders'), overrides ? `Settings (${overrides})` : 'Settings'),
-      h('button', { class: 'ghost sm', onclick: () => logsSheet(box, a) }, icon('logs'), 'Logs')));
+      h('button', { class: 'ghost', onclick: () => logsSheet(box, a) }, icon('logs'), 'Logs')));
 }
 
 function addAccountSheet(box, accounts) {
@@ -263,7 +255,7 @@ function addAccountSheet(box, accounts) {
   let n = 1; while (used.has(`acc${n}`)) n++;
   const name = h('input', { value: `sofi-bot${n}`, autocomplete: 'off' });
   const instance = h('input', { value: `acc${n}`, autocomplete: 'off' });
-  const token = h('input', { type: 'password', placeholder: 'Discord token', autocomplete: 'off' });
+  const token = tokenInput();
   const f = (text, input) => h('label', { class: 'field' }, h('span', { class: 'label' }, text), input);
   const go = h('button', { class: 'primary', onclick: () => act(go, async () => {
     await api('/api/account', { box, name: name.value.trim(), instance: instance.value.trim(), token: token.value });
@@ -282,8 +274,8 @@ function render() {
   const eventOn = 'EVENT_MODE' in global ? global.EVENT_MODE : data.defaults.EVENT_MODE;
   const mismatch = data.boxes.some(b => !b.error && JSON.stringify(b.global || {}) !== JSON.stringify(global));
   const all = data.boxes.flatMap(b => b.accounts);
-  all.forEach((a, i) => { a.color = COLORS[i % COLORS.length]; });
-  const working = all.filter(a => a.status === 'online' && !a.deadToken).length;
+  const count = (cls) => all.filter(a => statusOf(a).cls === cls).length;
+  const tally = [['ok', 'working'], ['warn', 'paused'], ['bad', 'stopped']].map(([cls, text]) => [cls, text, count(cls)]).filter(t => t[2]);
   const claims = all.reduce((s, a) => s + (a.claimsToday || 0), 0);
 
   const sw = h('button', { class: `switch${eventOn ? ' on' : ''}`, role: 'switch', 'aria-checked': String(eventOn), 'aria-label': 'Event mode', onclick: () =>
@@ -291,26 +283,27 @@ function render() {
 
   app.replaceChildren(
     h('header', {}, h('div', { class: 'bar' },
-      h('div', { class: 'logo' }, 'S'), h('div', { class: 'title' }, 'Sofi Panel'), h('span', { class: 'spacer' }),
+      h('h1', { class: 'title' }, 'Sofi Panel'), h('span', { class: 'spacer' }),
       h('button', { class: 'ghost', 'aria-label': 'Global settings', onclick: () =>
         settingsSheet('Global settings', 'All bots, both servers', global, data.defaults, (values) => api('/api/settings', { scope: 'global', values })) },
       icon('sliders'), h('span', { class: 'hide-sm' }, 'Settings')),
       h('button', { class: 'ghost icon', 'aria-label': 'Refresh', onclick: (e) => act(e.currentTarget, async () => {}) }, icon('refresh')),
       h('button', { class: 'ghost icon', 'aria-label': 'Log out', onclick: async () => { await api('/api/logout', {}).catch(() => {}); showLogin(); } }, icon('logout')))),
     h('main', {},
-      h('div', { class: 'kpis' },
-        h('div', { class: 'card kpi' }, h('div', { class: 'label' }, 'Working'), h('div', { class: 'value' }, String(working), h('small', {}, ` / ${all.length}`))),
-        h('div', { class: 'card kpi' }, h('div', { class: 'label' }, 'Claims today'), h('div', { class: 'value' }, String(claims))),
-        h('div', { class: `card event${eventOn ? ' on' : ''}` },
-          h('div', { class: 'text' }, h('div', { class: 'name' }, `Event mode ${eventOn ? 'on' : 'off'}`),
-            h('div', { class: 'sub' }, 'Claim rules change within 30s; sleep schedule from tomorrow (restart to apply now).'),
-            mismatch ? h('div', { class: 'warnline' }, 'Servers have different global settings — save once to sync.') : null),
+      h('div', { class: 'overview' },
+        h('div', { class: 'tally' }, tally.map(([cls, text, n]) => h('span', { class: `status ${cls}` }, h('i'), `${n} ${text}`)),
+          h('span', { class: 'claims' }, `${claims} claims today`)),
+        h('div', { class: 'event' },
+          h('div', { class: 'text' }, h('div', { class: 'name' }, 'Event mode'),
+            h('div', { class: 'note' }, 'Claim rules change within 30s. The sleep schedule follows tomorrow, or after a restart.'),
+            mismatch ? h('div', { class: 'note' }, 'The two servers have different global settings. Save once to sync them.') : null),
           sw)),
       ...data.boxes.map(b => h('section', { class: 'server' },
-        h('div', { class: 'server-head' }, h('span', { class: 'tag' }, `${b.box} VPS`),
-          b.error ? null : h('span', { class: 'count' }, `${b.accounts.filter(a => a.status === 'online' && !a.deadToken).length}/${b.accounts.length} running`),
-          b.error ? null : h('button', { class: 'sm', onclick: () => addAccountSheet(b.box, b.accounts) }, icon('plus'), 'Add')),
-        b.error ? h('div', { class: 'card boxerr' }, b.error) : h('div', { class: 'grid' }, b.accounts.map(a => accountCard(b.box, a, global)))))));
+        h('div', { class: 'server-head' }, h('h2', {}, `${b.box} VPS`),
+          b.error ? null : h('button', { onclick: () => addAccountSheet(b.box, b.accounts) }, icon('plus'), 'Add account')),
+        b.error ? h('p', { class: 'boxerr' }, `Can't reach this server: ${b.error}`)
+          : b.accounts.length ? h('div', { class: 'grid' }, b.accounts.map(a => accountCard(b.box, a, global)))
+            : h('p', { class: 'note' }, 'No accounts here yet. Add one to start dropping.')))));
 }
 
 async function load(auto = false) {
@@ -321,6 +314,7 @@ async function load(auto = false) {
 }
 
 function startRefresh() {
+  if (!data) app.replaceChildren(h('main', { 'aria-busy': 'true', 'aria-label': 'Loading bots' }, h('div', { class: 'grid' }, [1, 2, 3].map(() => h('div', { class: 'skeleton' })))));
   load().catch(e => { if (e.message !== 'login required') toast(e.message, true); });
   clearInterval(refreshTimer);
   refreshTimer = setInterval(() => load(true).catch(() => {}), 20000);

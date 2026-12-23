@@ -81,6 +81,20 @@ test('parseStatus reads user, claims today, last claim and dead token', () => {
   assert.strictEqual(lib.parseStatus(claimedAfter, '2026-11-13').lastError, null);
 });
 
+test('parseStatus tracks breaks, sleep and Sofi downtime until the bot resumes', () => {
+  const at = (t, msg) => `2026-11-13 ${t}: 2026-11-13 ${t} [info] [duck] ${msg}`;
+  const read = (...lines) => lib.parseStatus(lines.join('\n'), '2026-11-13').paused;
+  const pause = at('10:00:00', 'AFK break [lunch] — pausing for 30min');
+  assert.deepStrictEqual(read(pause), { reason: 'On a break', until: Date.parse('2026-11-13T10:30:00') });
+  assert.strictEqual(read(pause, at('10:31:00', 'Returned from AFK break')), null);
+  assert.strictEqual(read(pause, at('10:05:00', 'Starting Sofi Auto-Claim Bot...')), null);
+  assert.match(read(at('02:00:00', 'In sleep window — sleeping for 300min')).reason, /Asleep/);
+  const down = at('12:00:00', 'Sofi downtime detected — pausing all activity for 90min');
+  assert.match(read(down, at('13:30:00', 'Sending sd in X')).reason, /Sofi/); // a probe is not a recovery
+  // the plan printed at startup is not a pause
+  assert.strictEqual(read(at('09:00:00', 'AFK break [afk-1] at 16:15 IST for 34min')), null);
+});
+
 test('writeAccounts/readAccounts round-trip atomically', () => {
   const f = path.join(os.tmpdir(), `acc-${process.pid}.json`);
   const accts = [{ name: 'sofi-bot', instance: 'acc1', token: 'a.b.c', channels: '' }];
