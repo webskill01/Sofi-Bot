@@ -1,5 +1,6 @@
 require('dotenv').config();
 const { Client, Options } = require('discord.js-selfbot-v13');
+require('./componentGuard'); // before any message is parsed
 
 const config = require('../config');
 const logger = require('./logger');
