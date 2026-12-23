@@ -1,6 +1,7 @@
 require('dotenv').config();
 const { Client, Options } = require('discord.js-selfbot-v13');
 require('./componentGuard'); // before any message is parsed
+const { secChUa } = require('./clientHints');
 
 const config = require('../config');
 const logger = require('./logger');
@@ -136,7 +137,7 @@ function stopForInvalidToken(err) {
 const client = new Client({
   checkUpdate: false,
   ws: { properties: CHROME_PROPERTIES },
-  http: { headers: { 'User-Agent': CHROME_UA } },
+  http: { headers: { 'User-Agent': CHROME_UA, 'sec-ch-ua': secChUa(FALLBACK_CHROME_VERSION) } },
   makeCache: Options.cacheWithLimits({
     ...Options.defaultMakeCacheSettings,
     MessageManager: 50,      // keep only last 50 messages per channel
@@ -1005,6 +1006,7 @@ process.on('unhandledRejection', (err) => {
     // ponytail: patch client options in place before login
     Object.assign(client.options.ws.properties, props);
     client.options.http.headers['User-Agent'] = ua;
+    client.options.http.headers['sec-ch-ua'] = secChUa(props.browser_version);
   } catch (e) {
     logger.warn(`Chrome identity fetch failed, using fallback: ${e.message}`);
   }
